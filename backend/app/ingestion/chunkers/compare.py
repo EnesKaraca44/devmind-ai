@@ -16,6 +16,7 @@ from app.ingestion.chunkers.fixed import fixed_size_spans
 from app.ingestion.chunkers.recursive import recursive_spans
 from app.ingestion.chunkers.sentence import sentence_spans
 from app.ingestion.chunkers.stats import ChunkStats, chunk_stats
+from app.ingestion.cleaners.boilerplate import remove_repeated_lines
 from app.ingestion.parsers.base import ParsedDocument
 from app.ingestion.parsers.pdf import PdfParser
 from app.ingestion.parsers.text import TextParser
@@ -44,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Chunking yöntemlerini karşılaştır")
     parser.add_argument("file", type=Path)
     parser.add_argument("--size", type=int, action="append", help="karakter cinsinden boyut")
+    parser.add_argument(
+        "--clean", action="store_true", help="önce tekrarlayan üst/alt bilgiyi temizle"
+    )
     args = parser.parse_args(argv)
 
     extension = args.file.suffix.lower()
@@ -51,6 +55,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Desteklenmeyen uzantı: {extension}", file=sys.stderr)
         return 2
     document = _PARSERS[extension].parse(args.file.read_bytes())
+
+    if args.clean:
+        document, report = remove_repeated_lines(document)
+        print(f"Temizlenen satırlar ({report.affected_pages} sayfa): {report.removed_lines or 'yok'}")
 
     for size in args.size or [200]:
         print(f"\nboyut = {size} karakter")
