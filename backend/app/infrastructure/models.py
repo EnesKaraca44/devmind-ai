@@ -12,11 +12,32 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from pgvector.sqlalchemy import Vector
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.embeddings.base import EmbeddingError, EmbeddingModelInfo
 from app.infrastructure.database import Base
 
 DOCUMENT_STATUSES = ("pending", "processing", "ready", "failed")
+
+# VERİTABANI sütununun boyutu. Hızlı arama indeksleri (HNSW) sabit boyut istediği için migration'da
+# yazılmak ZORUNDA. Modelin boyutu ise ÖLÇÜLÜYOR (embeddings/ollama.py); ikisi
+# `check_embedding_compatibility` ile her yazmadan önce karşılaştırılır. Model değişirse: yeni migration.
+STORED_EMBEDDING_DIMENSION = 1024
+
+
+def check_embedding_compatibility(info: EmbeddingModelInfo) -> None:
+    """Modelin ölçülen boyutu, sütunun boyutuyla uyuşmuyorsa HİÇBİR ŞEY yazmadan durdurur.
+
+    Uyuşmazlık sessizce geçseydi ya veritabanı hata verirdi ya da (daha kötüsü) farklı
+    modellerin vektörleri aynı sütunda karışırdı; md bunu açıkça yasaklıyor.
+    """
+    if info.dimension != STORED_EMBEDDING_DIMENSION:
+        raise EmbeddingError(
+            f"'{info.name}' modeli {info.dimension} boyutlu vektör üretiyor, veritabanı sütunu "
+            f"{STORED_EMBEDDING_DIMENSION} boyutlu. Model değiştiyse yeni bir migration gerekir."
+        )
 
 
 class Collection(Base):
@@ -72,3 +93,44 @@ class Document(Base):
     )
 
     collection: Mapped[Collection] = relationship(back_populates="documents")
+    # passive_deletes: doküman silinince parçaları veritabanındaki ON DELETE CASCADE silsin.
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document", passive_deletes=True, order_by="DocumentChunk.chunk_index"
+    )
+
+
+class DocumentChunk(Base):
+    """Bir dokümanın arama için ayrılmış PARÇASI ve onun embedding'i (anlam koordinatı).
+
+    Ad notu: chunker'ın bellek içi sonucu `chunkers.base.Chunk`; bu sınıf onun veritabanı karşılığı.
+    """
+
+    __tablename__ = "chunks"
+    __table_args__ = (
+        # Bir dokümanda her sıra numarası bir kez: aynı doküman iki kez parçalanırsa çakışma fark edilir.
+        UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_id_chunk_index"),
+        CheckConstraint("start_offset >= 0 AND end_offset > start_offset", name="offsets"),
+        CheckConstraint("page_number IS NULL OR page_number >= 1", name="page_number"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE")  # doküman silinince parçaları da gider
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    content: Mapped[str] = mapped_column(Text)  # parçanın metni (kaynak gösterirken bu gösterilir)
+    page_number: Mapped[int | None] = mapped_column(Integer)  # sayfasız formatlarda (txt, md) boş
+    # Parçanın, geldiği sayfanın (ya da sayfasız dokümanın) ORİJİNAL metnindeki yeri.
+    start_offset: Mapped[int] = mapped_column(Integer)
+    end_offset: Mapped[int] = mapped_column(Integer)
+    char_count: Mapped[int] = mapped_column(Integer)
+    # Modelin gerçekten işlediği token sayısı (Ollama söylüyor). Bilinmiyorsa boş.
+    token_count: Mapped[int | None] = mapped_column(Integer)
+    embedding: Mapped[list[float]] = mapped_column(Vector(STORED_EMBEDDING_DIMENSION))
+    # Vektörün hangi "uzaydan" geldiği: farklı modellerin vektörleri karşılaştırılamaz.
+    embedding_model: Mapped[str] = mapped_column(String(100))
+    # Ek bilgiler (ör. başlık yolu). "metadata" adı SQLAlchemy'de ayrılmış olduğu için Python'da "extra".
+    extra: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    document: Mapped["Document"] = relationship(back_populates="chunks")
