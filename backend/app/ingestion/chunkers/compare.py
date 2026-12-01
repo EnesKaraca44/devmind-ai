@@ -16,7 +16,7 @@ from app.ingestion.chunkers.fixed import fixed_size_spans
 from app.ingestion.chunkers.recursive import recursive_spans
 from app.ingestion.chunkers.sentence import sentence_spans
 from app.ingestion.chunkers.stats import ChunkStats, chunk_stats
-from app.ingestion.cleaners.boilerplate import remove_repeated_lines
+from app.ingestion.cleaners.pipeline import clean_document
 from app.ingestion.parsers.base import ParsedDocument
 from app.ingestion.parsers.pdf import PdfParser
 from app.ingestion.parsers.text import TextParser
@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("file", type=Path)
     parser.add_argument("--size", type=int, action="append", help="karakter cinsinden boyut")
     parser.add_argument(
-        "--clean", action="store_true", help="önce tekrarlayan üst/alt bilgiyi temizle"
+        "--clean", action="store_true", help="önce temizle (simge karakterleri, üst/alt bilgi)"
     )
     args = parser.parse_args(argv)
 
@@ -57,8 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     document = _PARSERS[extension].parse(args.file.read_bytes())
 
     if args.clean:
-        document, report = remove_repeated_lines(document)
-        print(f"Temizlenen satırlar ({report.affected_pages} sayfa): {report.removed_lines or 'yok'}")
+        document, report = clean_document(document)
+        print("Temizlik:", "; ".join(report) if report else "temizlenecek bir şey bulunmadı")
 
     for size in args.size or [200]:
         print(f"\nboyut = {size} karakter")

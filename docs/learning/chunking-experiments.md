@@ -157,7 +157,6 @@ Bu sprintte testlerin birçoğu ilk çalıştırmada düştü. Hepsinde sebebin 
 - Gerçek token sayımı (Sprint 4, embedding modeliyle birlikte).
 - Embedding'den önce boşlukları sadeleştirmek (Sprint 4).
 - Küçük artık parçalar için "en az boyut" kuralı.
-- Simge (Özel Kullanım Alanı) karakterlerini temizlemek (Deney 2'de bulundu).
 - Parse → temizle → parçala → kaydet akışı (Sprint 4).
 - Yöntemlerin retrieval kalitesine etkisini ölçmek (Sprint 6).
 
@@ -181,6 +180,31 @@ Bu sprintte testlerin birçoğu ilk çalıştırmada düştü. Hepsinde sebebin 
 - **Cümle yöntemi "düzyazı" bir dokümanda da kelime kırdı.** Cümle bulucunun bulduğu en uzun "cümle" 3.204 karakterdi ve 57 satırının 56'sı noktalamasız bitiyordu: madde listeleri ve tablolar. Web kaynaklı dokümanlarda noktalamasız yapılar yaygın. Böyle yapılarda cümle yöntemi sabit kesime düşüyor.
 - **Temizleyici hiçbir satır kaldırmadı, ve bu doğru sonuç.** Dokümanda üst/alt bilgi yok. Sayfaların ilk satırları farklı bölüm başlıkları, en çok tekrar eden satır 12 sayfanın sadece 4'ünde geçiyor (%85 eşiğinin çok altında). Kurallar bu dokümanda gerçek içeriği yanlışlıkla silmedi (yanlış pozitif yok).
 
-**Yeni bir sorun: simge (ikon) karakterleri.** 12 sayfanın 11'inde toplam 119 tane Unicode **Özel Kullanım Alanı** (U+E000–U+F8FF) karakteri çıktı. Bunlar web sayfalarındaki simge yazı tiplerinden geliyor: ekranda bir simge görünüyor, metin olarak anlamsız. Deney 1'deki kalite kontrolü bunları aramıyordu. Bunun için ayrı bir temizlik adımı gerekiyor.
+**Yeni bir sorun: simge (ikon) karakterleri.** 12 sayfanın 11'inde toplam 119 tane Unicode **Özel Kullanım Alanı** (U+E000–U+F8FF) karakteri çıktı. Bunlar web sayfalarındaki simge yazı tiplerinden geliyor: ekranda bir simge görünüyor, metin olarak anlamsız. Deney 1'deki kalite kontrolü bunları aramıyordu. Bunun için ayrı bir temizlik adımı yazıldı (Bölüm 12).
 
 **Bu deneyin cevapladığı soru:** Temizleyici iki farklı dokümanda doğru davrandı. Birinde iki satır türünü buldu, diğerinde haklı olarak hiçbir şey bulmadı. Bu güven verici, ama iki doküman hâlâ küçük bir örnek. Kuralların asıl sınavı Sprint 6'daki değerlendirme setiyle olacak.
+
+## 12. Simge (ikon) karakterlerini temizleme
+
+Kod: `backend/app/ingestion/cleaners/icons.py`, zincir: `cleaners/pipeline.py`
+
+**Neden?** Özel Kullanım Alanı karakterlerinin evrensel bir anlamı yok: aynı kod bir yazı tipinde ok, başka bir yazı tipinde yıldız olabilir. Metinde kalırlarsa embedding'i kirletir ve token bütçesini boşa harcarlar.
+
+**Nasıl?** Her simge karakteri tek bir boşlukla değiştirilir. Uzunluk değişmediği için parça konumları orijinal sayfayla hizalı kalır. Emoji, `€`, `©`, `→`, `★` gibi standart semboller bu bölgede değildir, onlara dokunulmaz.
+
+**Güvenlik kuralı:** Bazı bozuk PDF'ler normal harfleri de bu bölgeye yerleştirir (hatalı yazı tipi eşlemesi). Simge oranı %5'in üzerindeyse **ve** en az 20 simge karakteri varsa, metne dokunulmaz, sadece uyarı verilir. Böyle bir durumda karakterleri sessizce silmek, kullanıcının gerçek metnini fark ettirmeden yok etmek olurdu.
+
+İlk sürümde yalnızca oran şartı vardı. Testler gösterdi ki 1–2 ikonlu kısa bir notta bile oran kolayca %5'i aşıyor. Adet şartı bu yüzden eklendi.
+
+**Zincir sırası:** Önce simgeler, sonra üst/alt bilgi. Bir başlık satırındaki ikon, satırın sayfalar arasında eşleşmesini zorlaştırabilirdi.
+
+**Sonuç:**
+
+- Deney 2'deki dokümanda 119 simge karakterinin hepsi temizlendi, sayfa uzunlukları birebir korundu.
+- Deney 1'deki dokümanda simge karakteri yoktu, zincir sadece üst/alt bilgiyi temizledi.
+
+Tekrarlamak için:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.ingestion.chunkers.compare "DOSYA.pdf" --size 500 --clean
+```
